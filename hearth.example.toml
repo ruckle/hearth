@@ -1,0 +1,28 @@
+bind = "127.0.0.1:8080"
+
+# "mock" serves a built-in model. Point this at Ollama, llama.cpp, or vLLM:
+# upstream = "http://127.0.0.1:11434/v1"
+upstream = "mock"
+
+# upstream_api_key = "secret-for-the-model-server"
+
+# How many generations may run at once, across every key.
+# A single key can be tighter: `hearth keys create --max-in-flight N --token-budget N`.
+max_in_flight = 8
+queue_timeout_ms = 60000
+
+# Whole upstream request, including a long generation.
+request_timeout_secs = 600
+
+data_dir = "./data"
+
+# Ask streaming backends to return token counts on the final event.
+# A finished call that still omits them is billed from a local word estimate.
+force_include_usage = true
+
+# When this list is empty, every model name goes to `upstream`.
+# When it is set, only these names are accepted.
+# [[models]]
+# name = "chat"
+# upstream = "http://127.0.0.1:11434/v1"
+# upstream_model = "qwen3:8b"

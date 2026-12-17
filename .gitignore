@@ -1,0 +1,6 @@
+/target
+/data
+hearth.toml
+*.db
+*.db-wal
+*.db-shm
