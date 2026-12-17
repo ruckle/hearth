@@ -1,10 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
-  <!-- Left and right pillars of the H / hearth -->
-  <rect x="22" y="22" width="12" height="56" rx="2" fill="#1F1F1F"/>
-  <rect x="66" y="22" width="12" height="56" rx="2" fill="#1F1F1F"/>
-  <!-- Crossbar with flame cutout feel -->
-  <path d="M34 48 H66" stroke="#1F1F1F" stroke-width="10" stroke-linecap="round"/>
-  <!-- Ember / flame in the center -->
-  <circle cx="50" cy="48" r="5" fill="#FF6B35"/>
-  <circle cx="50" cy="48" r="2.5" fill="#FFD166"/>
+  <!-- Base -->
+  <line x1="16" y1="84" x2="84" y2="84" stroke="#1F1F1F" stroke-width="7" stroke-linecap="round"/>
+  <!-- Left side -->
+  <line x1="26" y1="84" x2="26" y2="42" stroke="#1F1F1F" stroke-width="7" stroke-linecap="round"/>
+  <!-- Right side -->
+  <line x1="74" y1="84" x2="74" y2="42" stroke="#1F1F1F" stroke-width="7" stroke-linecap="round"/>
+  <!-- Arch -->
+  <path d="M26 42 Q26 18 50 18 Q74 18 74 42" fill="none" stroke="#1F1F1F" stroke-width="7" stroke-linecap="round"/>
+  <!-- Flame outer -->
+  <path d="M50 70 C45 62 40 55 45 46 C47 42 53 42 55 46 C60 55 55 62 50 70 Z" fill="#FF6B35"/>
+  <!-- Flame inner -->
+  <path d="M50 66 C47 60 45 56 48 52 C49 50 51 50 52 52 C55 56 53 60 50 66 Z" fill="#FFB347"/>
 </svg>
