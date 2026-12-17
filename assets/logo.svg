@@ -1,12 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
-  <!-- Outer hearth arch -->
-  <path d="M20 85 V40 Q20 15 50 15 Q80 15 80 40 V85 H20 Z"
-        fill="none" stroke="#1F1F1F" stroke-width="6" stroke-linejoin="round"/>
-  <!-- Base -->
-  <path d="M15 85 H85" stroke="#1F1F1F" stroke-width="6" stroke-linecap="round"/>
-  <!-- Flame -->
-  <path d="M50 72 C46 64 42 58 46 50 C48 46 52 46 54 50 C58 58 54 64 50 72 Z"
-        fill="#FF6B35"/>
-  <path d="M50 68 C48 63 47 60 49 56 C50 54 51 54 52 56 C54 60 52 63 50 68 Z"
-        fill="#FFB347"/>
+  <!-- Left and right pillars of the H / hearth -->
+  <rect x="22" y="22" width="12" height="56" rx="2" fill="#1F1F1F"/>
+  <rect x="66" y="22" width="12" height="56" rx="2" fill="#1F1F1F"/>
+  <!-- Crossbar with flame cutout feel -->
+  <path d="M34 48 H66" stroke="#1F1F1F" stroke-width="10" stroke-linecap="round"/>
+  <!-- Ember / flame in the center -->
+  <circle cx="50" cy="48" r="5" fill="#FF6B35"/>
+  <circle cx="50" cy="48" r="2.5" fill="#FFD166"/>
 </svg>
