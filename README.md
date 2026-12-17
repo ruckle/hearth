@@ -1,6 +1,6 @@
 # Hearth
 
-<img src="assets/logo.svg" alt="Hearth" width="100" height="100">
+<img src="assets/logo.png" alt="Hearth" width="140">
 
 Private OpenAI-compatible inference gateway. Hearth is the front door you run on your own machines: API keys, concurrency limits, and a token ledger, in front of a local model server.
 
