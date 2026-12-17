@@ -1,5 +1,7 @@
 # Hearth
 
+<img src="assets/logo.svg" alt="Hearth" width="100" height="100">
+
 Private OpenAI-compatible inference gateway. Hearth is the front door you run on your own machines: API keys, concurrency limits, and a token ledger, in front of a local model server.
 
 The upstream engine loads the weights and batches generations. Hearth admits requests so one tenant cannot fill the machine, checks API keys, and records prompt and completion tokens.
