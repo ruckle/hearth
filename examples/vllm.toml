@@ -1,0 +1,17 @@
+# Hearth in front of vLLM.
+# vLLM's --api-key is one shared secret and does not cover every route.
+# Put that secret in upstream_api_key. Callers still use a Hearth key.
+
+bind = "127.0.0.1:8080"
+metrics_bind = "127.0.0.1:9090"
+upstream = "http://127.0.0.1:8000/v1"
+# upstream_api_key = "the-vllm-server-key"
+max_in_flight = 8
+queue_timeout_ms = 60000
+request_timeout_secs = 600
+data_dir = "./data"
+force_include_usage = true
+
+[[models]]
+name = "chat"
+upstream_model = "served-model-name"

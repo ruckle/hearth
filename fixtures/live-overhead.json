@@ -1,0 +1,15 @@
+{
+  "source": "qwen3:8b via Ollama 127.0.0.1:11434 and release Hearth, after one warmup call. 16 December 2026, America/Los_Angeles.",
+  "direct_status": 200,
+  "hearth_status": 200,
+  "direct_ms": 9095,
+  "hearth_ms": 9079,
+  "direct_text": "hearth",
+  "hearth_text": "hearth",
+  "direct_reasoning": "Okay, the user wants me to reply with the single word \"hearth.\" Let me make sure I understand the request correctly. They specified that the response should be just the word \"hearth\" without any additional text. I need to confirm that there are no hidden instructions or context I'm missing. Sometimes users might have typos or misunderstandings, but in this case, it seems straightforward. I should check if \"hearth\" is the correct word they're referring to. Maybe they meant \"heart\" but spelled it differently? However, the instruction clearly says \"hearth.\" I should respond exactly as requested, using the word \"hearth\" without any extra explanation or formatting. Let me ensure that my response adheres strictly to their directive. No need to add anything else. Just the word \"hearth.\"\n",
+  "hearth_reasoning": "Okay, the user wants me to reply with the single word \"hearth.\" Let me make sure I understand the request correctly. They specified that the response should be just the word \"hearth\" without any additional text. I need to confirm that there are no hidden instructions or context I'm missing. Sometimes users might have typos or misunderstandings, but in this case, it seems straightforward. I should check if \"hearth\" is the correct word they're referring to. Maybe they meant \"heart\" but spelled it differently? However, the instruction clearly says \"hearth.\" I should respond exactly as requested, using the word \"hearth\" without any extra explanation or formatting. Let me ensure that my response adheres strictly to their directive. No need to add anything else. Just the word \"hearth.\"\n",
+  "direct_prompt_tokens": 18,
+  "direct_completion_tokens": 173,
+  "hearth_prompt_tokens": 18,
+  "hearth_completion_tokens": 173
+}

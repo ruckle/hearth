@@ -525,6 +525,40 @@ impl Database {
     }
 }
 
+pub fn usage_csv(lines: &[UsageLine]) -> String {
+    let mut out = String::from(
+        "request_id,day,prefix,model,prompt_tokens,completion_tokens,reasoning_tokens,estimated,status\n",
+    );
+    for line in lines {
+        let fields = [
+            csv_cell(&line.request_id),
+            csv_cell(&line.day),
+            csv_cell(&line.prefix),
+            csv_cell(line.model.as_deref().unwrap_or("")),
+            csv_cell(&opt_num(line.prompt_tokens)),
+            csv_cell(&opt_num(line.completion_tokens)),
+            csv_cell(&opt_num(line.reasoning_tokens)),
+            csv_cell(if line.estimated { "yes" } else { "no" }),
+            csv_cell(&line.status.to_string()),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn opt_num(value: Option<i64>) -> String {
+    value.map(|item| item.to_string()).unwrap_or_default()
+}
+
+fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
 fn hash_key(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
 }
@@ -721,5 +755,24 @@ mod tests {
         ));
         assert_eq!(db.revoke("hk_missing").unwrap(), RevokeOutcome::NotFound);
         assert!(db.create_key("  ", KeyPolicy::default()).is_err());
+    }
+
+    #[test]
+    fn usage_csv_quotes_model_names() {
+        let csv = usage_csv(&[UsageLine {
+            prefix: "hk_abc".into(),
+            request_id: "req-1".into(),
+            day: "2026-12-16".into(),
+            model: Some("qwen,8b".into()),
+            prompt_tokens: Some(3),
+            completion_tokens: None,
+            reasoning_tokens: Some(1),
+            estimated: true,
+            status: 200,
+        }]);
+        assert!(csv.starts_with(
+            "request_id,day,prefix,model,prompt_tokens,completion_tokens,reasoning_tokens,estimated,status\n"
+        ));
+        assert!(csv.contains("req-1,2026-12-16,hk_abc,\"qwen,8b\",3,,1,yes,200\n"));
     }
 }

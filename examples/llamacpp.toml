@@ -1,0 +1,15 @@
+# Hearth in front of llama-server.
+# llama-server often listens on 8080, so Hearth takes 8088.
+
+bind = "127.0.0.1:8088"
+metrics_bind = "127.0.0.1:9090"
+upstream = "http://127.0.0.1:8080/v1"
+max_in_flight = 8
+queue_timeout_ms = 60000
+request_timeout_secs = 600
+data_dir = "./data"
+force_include_usage = true
+
+[[models]]
+name = "chat"
+upstream_model = "local"

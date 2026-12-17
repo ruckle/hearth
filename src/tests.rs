@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -31,6 +32,7 @@ async fn boot_key(configure: impl FnOnce(&mut Config), policy: KeyPolicy) -> Run
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config {
         bind: "127.0.0.1:0".into(),
+        metrics_bind: "127.0.0.1:0".into(),
         data_dir: dir.path().to_str().unwrap().to_string(),
         ..Config::default()
     };
@@ -195,8 +197,19 @@ async fn mock_chat_records_usage_and_rejects_bad_requests() {
         .unwrap();
     assert_eq!(after["requests"], 2);
 
+    let metrics_gone = client.get(format!("{base}/metrics")).send().await.unwrap();
+    assert_eq!(metrics_gone.status(), StatusCode::NOT_FOUND);
+    let missing_route = client
+        .get(format!("{base}/v1/responses"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_route.status(), StatusCode::NOT_FOUND);
+    let missing_route: Value = missing_route.json().await.unwrap();
+    assert_eq!(missing_route["error"]["code"], "unknown_endpoint");
+
     let metrics = client
-        .get(format!("{base}/metrics"))
+        .get(format!("http://{}/metrics", running.server.metrics_addr))
         .send()
         .await
         .unwrap()
@@ -437,7 +450,7 @@ async fn spent_budget_is_rejected_before_the_model() {
         .unwrap();
     assert_eq!(usage["requests"], 0);
     let metrics = client
-        .get(format!("{base}/metrics"))
+        .get(format!("http://{}/metrics", running.server.metrics_addr))
         .send()
         .await
         .unwrap()
@@ -754,4 +767,278 @@ async fn model_routes_select_an_upstream_and_reject_unknown_names() {
         .unwrap();
     assert_eq!(usage["requests"], 1);
     assert_eq!(usage["estimated_requests"], 0);
+}
+
+async fn echo_chat(body: Bytes) -> axum::response::Response {
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    axum::response::Json(json!({
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+        "echo": {
+            "max_tokens": value.get("max_tokens").cloned().unwrap_or(Value::Null),
+            "max_completion_tokens": value.get("max_completion_tokens").cloned().unwrap_or(Value::Null),
+            "tools": value.get("tools").cloned().unwrap_or(Value::Null),
+            "tool_choice": value.get("tool_choice").cloned().unwrap_or(Value::Null)
+        }
+    }))
+    .into_response()
+}
+
+#[tokio::test]
+async fn budget_caps_output_and_forwards_tool_fields() {
+    let app = Router::new().route("/v1/chat/completions", post(echo_chat));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = serve(listener, app).await;
+    });
+    let running = boot_key(
+        |config| {
+            config.upstream = format!("http://{upstream}/v1");
+        },
+        KeyPolicy {
+            token_budget: Some(100),
+            ..KeyPolicy::default()
+        },
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{}/v1/chat/completions", running.server.addr);
+
+    let high = client
+        .post(&url)
+        .header("authorization", auth(&running.secret))
+        .json(&json!({
+            "model": "local",
+            "max_tokens": 500,
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(high.status(), StatusCode::OK);
+    let high: Value = high.json().await.unwrap();
+    assert_eq!(high["echo"]["max_tokens"], json!(100));
+
+    let open = client
+        .post(&url)
+        .header("authorization", auth(&running.secret))
+        .json(&json!({
+            "model": "local",
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let open: Value = open.json().await.unwrap();
+    assert_eq!(open["echo"]["max_tokens"], json!(97));
+
+    let tools = client
+        .post(&url)
+        .header("authorization", auth(&running.secret))
+        .json(&json!({
+            "model": "local",
+            "max_tokens": 2,
+            "tool_choice": "auto",
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    let tools: Value = tools.json().await.unwrap();
+    assert_eq!(tools["echo"]["max_tokens"], json!(2));
+    assert_eq!(tools["echo"]["tools"][0]["function"]["name"], "lookup");
+    assert_eq!(tools["echo"]["tool_choice"], "auto");
+}
+
+async fn embedding_upstream(body: Bytes) -> axum::response::Response {
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    axum::response::Json(json!({
+        "object": "list",
+        "model": value["model"],
+        "data": [{"object": "embedding", "index": 0, "embedding": [0.5]}],
+        "usage": {"prompt_tokens": 4, "total_tokens": 4}
+    }))
+    .into_response()
+}
+
+#[tokio::test]
+async fn embeddings_are_proxied_and_metered() {
+    let running = boot(|_| {}).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", running.server.addr);
+    let mock = client
+        .post(format!("{base}/v1/embeddings"))
+        .header("authorization", auth(&running.secret))
+        .json(&json!({"model": "hearth-mock", "input": "two words"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mock.status(), StatusCode::OK);
+    let mock: Value = mock.json().await.unwrap();
+    assert_eq!(mock["data"][0]["embedding"][1], json!(0.1));
+    assert!(mock["usage"]["prompt_tokens"].as_i64().unwrap() >= 1);
+
+    let app = Router::new().route("/v1/embeddings", post(embedding_upstream));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = serve(listener, app).await;
+    });
+    let proxied = boot(|config| {
+        config.upstream = format!("http://{upstream}/v1");
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", proxied.server.addr);
+    let ok = client
+        .post(format!("{base}/v1/embeddings"))
+        .header("authorization", auth(&proxied.secret))
+        .json(&json!({
+            "model": "embed-small",
+            "input": ["alpha", "beta"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body: Value = ok.json().await.unwrap();
+    assert_eq!(body["data"][0]["embedding"][0], json!(0.5));
+    let usage: Value = client
+        .get(format!("{base}/v1/usage"))
+        .header("authorization", auth(&proxied.secret))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage["prompt_tokens"], 4);
+    assert_eq!(usage["completion_tokens"], 0);
+
+    let blocked = boot_key(
+        |_| {},
+        KeyPolicy {
+            token_budget: Some(0),
+            ..KeyPolicy::default()
+        },
+    )
+    .await;
+    let rejected = client
+        .post(format!("http://{}/v1/embeddings", blocked.server.addr))
+        .header("authorization", auth(&blocked.secret))
+        .json(&json!({"model": "hearth-mock", "input": "hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[derive(Clone)]
+struct FixtureUpstream {
+    body: Value,
+    generation_ms: u64,
+}
+
+async fn fixture_chat(State(state): State<FixtureUpstream>) -> axum::response::Response {
+    tokio::time::sleep(Duration::from_millis(state.generation_ms)).await;
+    axum::response::Json(state.body).into_response()
+}
+
+#[tokio::test]
+async fn overhead_fixture_matches_direct_and_proxied_text() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/overhead.json");
+    let fixture: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("overhead fixture")).unwrap();
+    let generation_ms = fixture["generation_ms"].as_u64().unwrap();
+    let request = fixture["request"].clone();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(fixture_chat))
+        .with_state(FixtureUpstream {
+            body: fixture["upstream"].clone(),
+            generation_ms,
+        });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let direct_started = Instant::now();
+    let direct: Value = client
+        .post(format!("http://{upstream}/v1/chat/completions"))
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let direct_ms = direct_started.elapsed().as_millis();
+
+    let running = boot(|config| {
+        config.upstream = format!("http://{upstream}/v1");
+    })
+    .await;
+    let hearth_started = Instant::now();
+    let through = client
+        .post(format!(
+            "http://{}/v1/chat/completions",
+            running.server.addr
+        ))
+        .header("authorization", auth(&running.secret))
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(through.status(), StatusCode::OK);
+    let through: Value = through.json().await.unwrap();
+    let hearth_ms = hearth_started.elapsed().as_millis();
+
+    let direct_text = direct["choices"][0]["message"]["content"].as_str().unwrap();
+    let hearth_text = through["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap();
+    assert_eq!(hearth_text, direct_text);
+    assert_eq!(
+        through["usage"]["prompt_tokens"],
+        direct["usage"]["prompt_tokens"]
+    );
+    assert_eq!(
+        through["usage"]["completion_tokens"],
+        direct["usage"]["completion_tokens"]
+    );
+    assert!(
+        hearth_ms < direct_ms + 1_000,
+        "hearth {hearth_ms}ms, direct {direct_ms}ms"
+    );
+    assert_eq!(fixture["recorded"]["direct_text"], direct_text);
+    assert_eq!(fixture["recorded"]["hearth_text"], hearth_text);
+}
+
+#[test]
+fn live_overhead_record_matches() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/live-overhead.json");
+    let fixture: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("live overhead record")).unwrap();
+    assert_eq!(fixture["direct_status"], 200);
+    assert_eq!(fixture["hearth_status"], 200);
+    assert_eq!(fixture["direct_text"], fixture["hearth_text"]);
+    assert_eq!(fixture["direct_reasoning"], fixture["hearth_reasoning"]);
+    assert_eq!(
+        fixture["direct_prompt_tokens"],
+        fixture["hearth_prompt_tokens"]
+    );
+    assert_eq!(
+        fixture["direct_completion_tokens"],
+        fixture["hearth_completion_tokens"]
+    );
+    let direct_ms = fixture["direct_ms"].as_u64().unwrap();
+    let hearth_ms = fixture["hearth_ms"].as_u64().unwrap();
+    assert!(
+        hearth_ms < direct_ms + 1_000,
+        "recorded hearth {hearth_ms}ms, direct {direct_ms}ms"
+    );
 }

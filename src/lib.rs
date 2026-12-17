@@ -9,14 +9,14 @@ mod openai;
 mod rng;
 
 pub use config::Config;
-pub use db::{CreatedKey, Database, KeyPolicy, KeyRecord, RevokeOutcome, UsageLine};
+pub use db::{CreatedKey, Database, KeyPolicy, KeyRecord, RevokeOutcome, UsageLine, usage_csv};
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 #[derive(Clone)]
@@ -55,21 +55,22 @@ impl AppState {
 
 pub struct Server {
     pub addr: SocketAddr,
-    shutdown: Option<oneshot::Sender<()>>,
-    task: Option<JoinHandle<()>>,
+    pub metrics_addr: SocketAddr,
+    shutdown: Option<watch::Sender<bool>>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl Server {
     pub async fn shutdown(mut self) {
         self.signal_shutdown();
-        if let Some(task) = self.task.take() {
+        for task in self.tasks.drain(..) {
             let _ = task.await;
         }
     }
 
     fn signal_shutdown(&mut self) {
         if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
     }
 }
@@ -77,7 +78,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.signal_shutdown();
-        if let Some(task) = self.task.take() {
+        for task in self.tasks.drain(..) {
             task.abort();
         }
     }
@@ -87,20 +88,33 @@ pub(crate) async fn spawn(config: Config) -> anyhow::Result<Server> {
     let db = Arc::new(Database::open(&config.db_path())?);
     let listener = TcpListener::bind(&config.bind).await?;
     let addr = listener.local_addr()?;
+    let metrics_listener = TcpListener::bind(&config.metrics_bind).await?;
+    let metrics_addr = metrics_listener.local_addr()?;
     let state = AppState::try_new(config, db)?;
-    let app = handlers::router(state);
-    let (tx, rx) = oneshot::channel::<()>();
-    let task = tokio::spawn(async move {
+    let app = handlers::api_router(state.clone());
+    let metrics = handlers::metrics_router(state);
+    let (tx, rx) = watch::channel(false);
+    let mut api_rx = rx.clone();
+    let mut metrics_rx = rx.clone();
+    let api_task = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                let _ = rx.await;
+                let _ = api_rx.wait_for(|stop| *stop).await;
+            })
+            .await;
+    });
+    let metrics_task = tokio::spawn(async move {
+        let _ = axum::serve(metrics_listener, metrics)
+            .with_graceful_shutdown(async move {
+                let _ = metrics_rx.wait_for(|stop| *stop).await;
             })
             .await;
     });
     Ok(Server {
         addr,
+        metrics_addr,
         shutdown: Some(tx),
-        task: Some(task),
+        tasks: vec![api_task, metrics_task],
     })
 }
 
@@ -109,7 +123,14 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let max_in_flight = config.max_in_flight;
     let routes = config.models.len();
     let server = spawn(config).await?;
-    tracing::info!(%server.addr, %upstream, max_in_flight, routes, "listening");
+    tracing::info!(
+        %server.addr,
+        metrics = %server.metrics_addr,
+        %upstream,
+        max_in_flight,
+        routes,
+        "listening"
+    );
     shutdown_signal().await;
     tracing::info!("shutting down");
     server.shutdown().await;

@@ -22,6 +22,8 @@ pub(crate) enum ChatReject {
     StreamType,
     #[error("stream_options must be an object")]
     StreamOptionsType,
+    #[error("input is required")]
+    InputRequired,
 }
 
 impl ChatReject {
@@ -32,8 +34,15 @@ impl ChatReject {
             Self::MessagesRequired => "messages_required",
             Self::StreamType => "invalid_stream",
             Self::StreamOptionsType => "invalid_stream_options",
+            Self::InputRequired => "input_required",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedEmbedding {
+    pub model: String,
+    pub body: Value,
 }
 
 pub(crate) fn prepare_chat_body(
@@ -68,6 +77,63 @@ pub(crate) fn prepare_chat_body(
         model,
         stream,
         body: value,
+    })
+}
+
+pub(crate) fn prepare_embedding_body(bytes: &[u8]) -> Result<PreparedEmbedding, ChatReject> {
+    let mut value: Value = serde_json::from_slice(bytes).map_err(|_| ChatReject::InvalidJson)?;
+    let obj = value.as_object_mut().ok_or(ChatReject::NotObject)?;
+    let model = match obj.get("model") {
+        Some(Value::String(model)) if !model.trim().is_empty() => model.clone(),
+        _ => return Err(ChatReject::ModelRequired),
+    };
+    match obj.get("input") {
+        Some(Value::String(text)) if !text.is_empty() => {}
+        Some(Value::Array(items)) if !items.is_empty() => {}
+        _ => return Err(ChatReject::InputRequired),
+    }
+    Ok(PreparedEmbedding { model, body: value })
+}
+
+/// Lowers `max_tokens` and `max_completion_tokens` to the tokens still left
+/// on the key. When the client set neither, inserts `max_tokens`.
+pub(crate) fn cap_output_tokens(body: &mut Value, remaining: i64) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if remaining <= 0 {
+        return;
+    }
+    let mut saw_limit = false;
+    for key in ["max_tokens", "max_completion_tokens"] {
+        if !obj.contains_key(key) {
+            continue;
+        }
+        saw_limit = true;
+        let current = obj.get(key).and_then(json_i64);
+        if current.is_none_or(|value| value > remaining) {
+            obj.insert(key.to_string(), Value::from(remaining));
+        }
+    }
+    if !saw_limit {
+        obj.insert("max_tokens".to_string(), Value::from(remaining));
+    }
+}
+
+fn json_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_u64()
+            .and_then(|number| i64::try_from(number).ok())
+            .or_else(|| {
+                value.as_f64().and_then(|number| {
+                    if number.is_finite() && number >= 0.0 {
+                        Some(number.floor() as i64)
+                    } else {
+                        None
+                    }
+                })
+            })
     })
 }
 
@@ -160,6 +226,18 @@ fn completion_words_from_sse_line(line: &str) -> i64 {
         .unwrap_or(0)
 }
 
+pub(crate) fn embedding_text(body: &Value) -> String {
+    match body.get("input") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn prompt_text(body: &Value) -> String {
     let mut out = String::new();
     let Some(messages) = body.get("messages").and_then(Value::as_array) else {
@@ -247,6 +325,43 @@ mod tests {
         assert!(!plain.stream);
         assert!(plain.body.get("stream_options").is_none());
         assert!(prepare_chat_body(br#"{"model":"m"}"#, true).is_err());
+    }
+
+    #[test]
+    fn output_cap_lowers_only_a_higher_ceiling() {
+        let mut body = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 500,
+            "tools": [{"type": "function", "function": {"name": "lookup"}}]
+        });
+        cap_output_tokens(&mut body, 40);
+        assert_eq!(body["max_tokens"], json!(40));
+        assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+
+        let mut smaller = json!({"max_tokens": 2});
+        cap_output_tokens(&mut smaller, 40);
+        assert_eq!(smaller["max_tokens"], json!(2));
+
+        let mut open = json!({"model": "m"});
+        cap_output_tokens(&mut open, 15);
+        assert_eq!(open["max_tokens"], json!(15));
+
+        let mut completion = json!({"max_completion_tokens": 90});
+        cap_output_tokens(&mut completion, 15);
+        assert_eq!(completion["max_completion_tokens"], json!(15));
+        assert!(completion.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn embedding_body_requires_model_and_input() {
+        let prepared = prepare_embedding_body(
+            br#"{"model":"embed","input":"hello","encoding_format":"float"}"#,
+        )
+        .unwrap();
+        assert_eq!(prepared.model, "embed");
+        assert_eq!(prepared.body["encoding_format"], json!("float"));
+        assert!(prepare_embedding_body(br#"{"model":"embed"}"#).is_err());
     }
 
     #[test]

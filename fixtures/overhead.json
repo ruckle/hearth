@@ -1,0 +1,38 @@
+{
+  "request": {
+    "model": "fixture-model",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Reply with the single word hearth."
+      }
+    ]
+  },
+  "upstream": {
+    "id": "chatcmpl-fixture",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "fixture-model",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "hearth"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 8,
+      "completion_tokens": 1,
+      "total_tokens": 9
+    }
+  },
+  "generation_ms": 40,
+  "recorded": {
+    "source": "Committed fixture replayed by CI. A live Ollama run can replace these fields when the same prompt is sent direct and through Hearth.",
+    "direct_text": "hearth",
+    "hearth_text": "hearth"
+  }
+}

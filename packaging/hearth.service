@@ -1,0 +1,14 @@
+[Unit]
+Description=Hearth inference gateway
+After=network.target
+
+[Service]
+Type=simple
+User=hearth
+ExecStart=/usr/local/bin/hearth serve --config /etc/hearth/hearth.toml
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

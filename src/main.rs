@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use hearth::{Config, Database, KeyPolicy, RevokeOutcome, serve};
+use hearth::{Config, Database, KeyPolicy, RevokeOutcome, serve, usage_csv};
 
 #[derive(Parser)]
 #[command(
@@ -36,6 +36,9 @@ enum Commands {
         /// Print recent calls with request id, day, and reasoning tokens
         #[arg(long)]
         events: bool,
+        /// Write the most recent calls as CSV on stdout
+        #[arg(long)]
+        csv: bool,
     },
 }
 
@@ -172,9 +175,15 @@ async fn run() -> anyhow::Result<()> {
                 }
             }
         },
-        Commands::Usage { config, events } => {
+        Commands::Usage {
+            config,
+            events,
+            csv,
+        } => {
             let (_config, db) = open_db(config)?;
-            if events {
+            if csv {
+                print!("{}", usage_csv(&db.recent_events(10_000)?));
+            } else if events {
                 print_events(&db.recent_events(50)?);
             } else {
                 print_keys(&db.list_keys()?, true);

@@ -23,8 +23,9 @@ use crate::config::RouteError;
 use crate::db::{ApiKey, UsageEvent};
 use crate::metrics::Metrics;
 use crate::openai::{
-    self, ChatReject, PreparedChat, TokenUsage, completion_words_from_value, estimate_tokens,
-    prepare_chat_body, prompt_text, usage_from_json,
+    self, ChatReject, PreparedChat, PreparedEmbedding, TokenUsage, completion_words_from_value,
+    embedding_text, estimate_tokens, prepare_chat_body, prepare_embedding_body, prompt_text,
+    usage_from_json,
 };
 use crate::rng::random_hex;
 
@@ -69,6 +70,8 @@ struct Attempt {
     upstream: String,
     prompt_estimate: i64,
     stream: bool,
+    /// When the backend omits usage, bill a completion estimate. Embeddings bill prompt tokens only.
+    estimate_completion: bool,
     started: Instant,
 }
 
@@ -151,14 +154,21 @@ struct UsageQuery {
     since: Option<String>,
 }
 
-pub(crate) fn router(state: AppState) -> Router {
+pub(crate) fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/metrics", get(metrics))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/embeddings", post(embeddings))
         .route("/v1/usage", get(usage))
+        .fallback(unknown_route)
         .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY))
+        .with_state(state)
+}
+
+pub(crate) fn metrics_router(state: AppState) -> Router {
+    Router::new()
+        .route("/metrics", get(metrics))
         .with_state(state)
 }
 
@@ -169,6 +179,15 @@ async fn health(State(state): State<AppState>) -> Response {
         "proxy"
     };
     json_response(StatusCode::OK, &json!({ "status": "ok", "mode": mode }))
+}
+
+async fn unknown_route() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "unknown endpoint",
+        "invalid_request_error",
+        "unknown_endpoint",
+    )
 }
 
 async fn metrics(State(state): State<AppState>) -> Response {
@@ -266,6 +285,208 @@ async fn usage(
     }
 }
 
+async fn embeddings(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let request_id = random_hex(8);
+    let requested_at = chrono::Utc::now();
+    let started = Instant::now();
+    let key = match authenticate(&state, &headers) {
+        Ok(key) => key,
+        Err(response) => return tag(response, &request_id),
+    };
+    let mut prepared = match prepare_embedding_body(&body) {
+        Ok(prepared) => prepared,
+        Err(reject) => return tag(reject_response(&reject), &request_id),
+    };
+    let route = match state.config.resolve_model(&prepared.model) {
+        Ok(route) => route,
+        Err(RouteError::NotFound) => return tag(model_not_found(), &request_id),
+    };
+    if let Err(response) = enforce_allowlist(&state, &key, &prepared.model) {
+        return tag(response, &request_id);
+    }
+    if route.upstream_model != prepared.model
+        && let Some(obj) = prepared.body.as_object_mut()
+    {
+        obj.insert(
+            "model".to_string(),
+            Value::String(route.upstream_model.clone()),
+        );
+    }
+    if let Err(response) = enforce_budget(&state, &key) {
+        return tag(response, &request_id);
+    }
+    let key_permit = match acquire_key_slot(&state, &key).await {
+        Ok(permit) => permit,
+        Err(response) => return tag(response, &request_id),
+    };
+    let mut ticket = match admit(&state).await {
+        Ok(ticket) => ticket,
+        Err(response) => {
+            drop(key_permit);
+            return tag(response, &request_id);
+        }
+    };
+    ticket.attach(key_permit);
+    let attempt = Attempt {
+        key_id: key.id,
+        key_prefix: key.prefix,
+        request_id: request_id.clone(),
+        requested_at,
+        model: prepared.model.clone(),
+        upstream: route.upstream,
+        prompt_estimate: estimate_tokens(&embedding_text(&prepared.body)),
+        stream: false,
+        estimate_completion: false,
+        started,
+    };
+    let response = if crate::config::Config::is_mock_upstream(&attempt.upstream) {
+        mock_embedding(&state, ticket, &attempt, &prepared)
+    } else {
+        proxy_embedding(&state, ticket, &attempt, &prepared).await
+    };
+    tag(response, &request_id)
+}
+
+fn mock_embedding(
+    state: &AppState,
+    ticket: Ticket,
+    attempt: &Attempt,
+    prepared: &PreparedEmbedding,
+) -> Response {
+    let prompt_tokens = estimate_tokens(&embedding_text(&prepared.body));
+    let body = json!({
+        "object": "list",
+        "data": [{
+            "object": "embedding",
+            "index": 0,
+            "embedding": [0.0, 0.1, 0.2]
+        }],
+        "model": prepared.model,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "total_tokens": prompt_tokens
+        }
+    });
+    let parsed = embedding_usage(&body);
+    commit_usage(
+        &state.db,
+        &state.metrics,
+        attempt,
+        StatusCode::OK.as_u16(),
+        parsed,
+        0,
+    );
+    drop(ticket);
+    json_response(StatusCode::OK, &body)
+}
+
+async fn proxy_embedding(
+    state: &AppState,
+    ticket: Ticket,
+    attempt: &Attempt,
+    prepared: &PreparedEmbedding,
+) -> Response {
+    let url = format!("{}/embeddings", attempt.upstream);
+    let payload = match serde_json::to_vec(&prepared.body) {
+        Ok(payload) => payload,
+        Err(err) => {
+            tracing::error!(%err, "failed to encode embedding request");
+            commit_usage(&state.db, &state.metrics, attempt, 500, None, 0);
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to encode request",
+                "server_error",
+                "internal",
+            );
+        }
+    };
+    let mut request = state
+        .http
+        .post(url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::USER_AGENT, "hearth/0.1.0")
+        .body(payload);
+    if let Some(api_key) = &state.config.upstream_api_key {
+        request = request.bearer_auth(api_key);
+    }
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::warn!(%err, "upstream embedding request failed");
+            commit_usage(&state.db, &state.metrics, attempt, 502, None, 0);
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream request failed",
+                "server_error",
+                "upstream_unavailable",
+            );
+        }
+    };
+    if response.status().as_u16() == 401 || response.status().as_u16() == 403 {
+        commit_usage(&state.db, &state.metrics, attempt, 502, None, 0);
+        return error_response(
+            StatusCode::BAD_GATEWAY,
+            "upstream rejected the gateway credential",
+            "server_error",
+            "upstream_auth",
+        );
+    }
+    let status = response.status();
+    let content_type = content_type_of(&response, "application/json");
+    let bytes = match response.bytes().await {
+        Ok(bytes) if bytes.len() > MAX_UPSTREAM_BODY => {
+            commit_usage(&state.db, &state.metrics, attempt, 502, None, 0);
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream response is too large",
+                "server_error",
+                "upstream_too_large",
+            );
+        }
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!(%err, "reading upstream embedding response failed");
+            commit_usage(&state.db, &state.metrics, attempt, 502, None, 0);
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream request failed",
+                "server_error",
+                "upstream_unavailable",
+            );
+        }
+    };
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let usage = parsed.as_ref().and_then(embedding_usage);
+    commit_usage(
+        &state.db,
+        &state.metrics,
+        attempt,
+        status.as_u16(),
+        usage,
+        0,
+    );
+    drop(ticket);
+    bytes_response(status, content_type, bytes)
+}
+
+fn embedding_usage(value: &Value) -> Option<TokenUsage> {
+    let usage = value.get("usage")?;
+    if usage.is_null() {
+        return None;
+    }
+    let prompt_tokens = usage.get("prompt_tokens")?.as_i64()?;
+    let completion_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    Some(TokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        reasoning_tokens: None,
+    })
+}
+
 async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -297,8 +518,12 @@ async fn chat_completions(
             Value::String(route.upstream_model.clone()),
         );
     }
-    if let Err(response) = enforce_budget(&state, &key) {
-        return tag(response, &request_id);
+    let remaining = match enforce_budget(&state, &key) {
+        Ok(remaining) => remaining,
+        Err(response) => return tag(response, &request_id),
+    };
+    if let Some(remaining) = remaining {
+        openai::cap_output_tokens(&mut prepared.body, remaining);
     }
     let key_permit = match acquire_key_slot(&state, &key).await {
         Ok(permit) => permit,
@@ -336,6 +561,7 @@ async fn chat_completions(
         upstream: route.upstream,
         prompt_estimate: estimate_tokens(&prompt_text(&prepared.body)),
         stream: prepared.stream,
+        estimate_completion: true,
         started,
     };
     let response = if mock {
@@ -618,6 +844,7 @@ fn settle_usage(
     reported: Option<TokenUsage>,
     prompt_estimate: i64,
     completion_words: i64,
+    estimate_completion: bool,
 ) -> (Option<i64>, Option<i64>, Option<i64>, bool) {
     if let Some(usage) = reported {
         return (
@@ -628,12 +855,12 @@ fn settle_usage(
         );
     }
     if status < 400 {
-        return (
-            Some(prompt_estimate.max(1)),
-            Some(completion_words.max(1)),
-            None,
-            true,
-        );
+        let completion = if estimate_completion {
+            completion_words.max(1)
+        } else {
+            0
+        };
+        return (Some(prompt_estimate.max(1)), Some(completion), None, true);
     }
     (None, None, None, false)
 }
@@ -647,8 +874,13 @@ fn commit_usage(
     completion_words: i64,
 ) {
     let latency_ms = i64::try_from(attempt.started.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let (prompt_tokens, completion_tokens, reasoning_tokens, estimated) =
-        settle_usage(status, usage, attempt.prompt_estimate, completion_words);
+    let (prompt_tokens, completion_tokens, reasoning_tokens, estimated) = settle_usage(
+        status,
+        usage,
+        attempt.prompt_estimate,
+        completion_words,
+        attempt.estimate_completion,
+    );
     if estimated {
         metrics.estimated_requests.fetch_add(1, Ordering::Relaxed);
     }
@@ -838,9 +1070,9 @@ fn model_not_found() -> Response {
     )
 }
 
-fn enforce_budget(state: &AppState, key: &ApiKey) -> Result<(), Response> {
+fn enforce_budget(state: &AppState, key: &ApiKey) -> Result<Option<i64>, Response> {
     let Some(budget) = key.token_budget else {
-        return Ok(());
+        return Ok(None);
     };
     match state.db.tokens_used(key.id) {
         Ok(used) if used >= budget => {
@@ -855,7 +1087,7 @@ fn enforce_budget(state: &AppState, key: &ApiKey) -> Result<(), Response> {
                 "budget_exceeded",
             ))
         }
-        Ok(_) => Ok(()),
+        Ok(used) => Ok(Some(budget - used)),
         Err(err) => {
             tracing::error!(%err, "token budget query failed");
             Err(error_response(

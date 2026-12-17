@@ -27,6 +27,8 @@ pub(crate) enum RouteError {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub(crate) bind: String,
+    /// Prometheus metrics. A different port from `bind`.
+    pub(crate) metrics_bind: String,
     pub(crate) upstream: String,
     pub(crate) upstream_api_key: Option<String>,
     pub(crate) max_in_flight: usize,
@@ -44,6 +46,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:8080".to_string(),
+            metrics_bind: "127.0.0.1:9090".to_string(),
             upstream: "mock".to_string(),
             upstream_api_key: None,
             max_in_flight: 8,
@@ -118,6 +121,13 @@ impl Config {
         if self.bind.is_empty() {
             anyhow::bail!("bind must not be empty");
         }
+        self.metrics_bind = self.metrics_bind.trim().to_string();
+        if self.metrics_bind.is_empty() {
+            anyhow::bail!("metrics_bind must not be empty");
+        }
+        if same_nonzero_port(&self.bind, &self.metrics_bind) {
+            anyhow::bail!("metrics_bind must use a different port from bind");
+        }
 
         self.upstream = normalize_upstream(&self.upstream)?;
         let mut seen = HashSet::new();
@@ -151,6 +161,15 @@ impl Config {
             anyhow::bail!("data_dir must not be empty");
         }
         Ok(self)
+    }
+}
+
+fn same_nonzero_port(left: &str, right: &str) -> bool {
+    match (left.rsplit_once(':'), right.rsplit_once(':')) {
+        (Some((_, left_port)), Some((_, right_port))) => {
+            left_port == right_port && left_port != "0" && !left_port.is_empty()
+        }
+        _ => false,
     }
 }
 
@@ -202,6 +221,7 @@ mod tests {
 
         let config = Config::load(Some(&path)).unwrap();
         assert_eq!(config.bind, "0.0.0.0:9000");
+        assert_eq!(config.metrics_bind, "127.0.0.1:9090");
         assert_eq!(config.upstream, "http://127.0.0.1:11434/v1");
         assert_eq!(config.max_in_flight, 2);
         assert_eq!(config.queue_timeout_ms, 60_000);
@@ -255,5 +275,13 @@ mod tests {
         let zero = dir.path().join("zero.toml");
         std::fs::write(&zero, "max_in_flight = 0\n").unwrap();
         assert!(Config::load(Some(&zero)).is_err());
+
+        let shared = dir.path().join("shared.toml");
+        std::fs::write(
+            &shared,
+            "bind = \"127.0.0.1:8080\"\nmetrics_bind = \"127.0.0.1:8080\"\n",
+        )
+        .unwrap();
+        assert!(Config::load(Some(&shared)).is_err());
     }
 }

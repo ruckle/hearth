@@ -1,4 +1,6 @@
 bind = "127.0.0.1:8080"
+# Prometheus text. This port is separate from the API.
+metrics_bind = "127.0.0.1:9090"
 
 # "mock" serves a built-in model. Point this at Ollama, llama.cpp, or vLLM:
 # upstream = "http://127.0.0.1:11434/v1"
