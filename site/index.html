@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hearth — private inference gateway</title>
+  <meta name="description" content="Hearth is the OpenAI-compatible gateway you run yourself. Keys, a token budget, and a local usage ledger in front of Ollama, llama.cpp, or vLLM.">
+  <link rel="canonical" href="https://hearthgateway.io/">
+  <meta property="og:title" content="Hearth — private inference gateway">
+  <meta property="og:description" content="Keys, a token budget, and a local usage ledger in front of a model that stays on your machines.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://hearthgateway.io/">
+  <meta property="og:image" content="https://hearthgateway.io/logo.png">
+  <meta name="theme-color" content="#f4f1eb">
+  <link rel="icon" href="logo.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="#top">
+      <img src="logo.png" alt="" width="40" height="38">
+      <span>Hearth</span>
+    </a>
+    <nav>
+      <a href="https://github.com/ruckle/hearth">Source</a>
+      <a class="button" href="https://github.com/ruckle/hearth/releases/tag/v0.1.0">Download v0.1.0</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Private inference gateway</p>
+        <h1>Keep the model in the building.</h1>
+        <p class="lede">Hearth is the OpenAI-compatible door you run yourself. It checks keys, stops a caller who has spent their tokens, and writes the usage down beside the model.</p>
+        <div class="actions">
+          <a class="button solid" href="#run">Install</a>
+          <a class="button" href="https://github.com/ruckle/hearth">github.com/ruckle/hearth</a>
+        </div>
+      </div>
+      <div class="mark">
+        <img src="logo.png" alt="Hearth mark: a black hearth with an orange flame">
+      </div>
+    </section>
+
+    <section class="facts" aria-label="What Hearth does">
+      <article>
+        <p class="index">01</p>
+        <h2>Keys</h2>
+        <p>Each caller gets a key. The model server stays on localhost. Ollama’s own port does not ask who is calling.</p>
+      </article>
+      <article>
+        <p class="index">02</p>
+        <h2>A token budget</h2>
+        <p>The cap is prompt plus completion tokens. After it is spent, the next call returns 429 and is not sent to the model.</p>
+      </article>
+      <article>
+        <p class="index">03</p>
+        <h2>A local ledger</h2>
+        <p>Request id, day, model, and tokens, with reasoning counted on its own line. The CSV does not contain the prompt.</p>
+      </article>
+    </section>
+
+    <section class="run" id="run">
+      <div class="run-copy">
+        <p class="eyebrow">v0.1.0</p>
+        <h2>Put it in front of the model you already run.</h2>
+        <p>Ollama, llama.cpp, and vLLM keep the weights. Hearth admits the request. One process, one machine, MIT or Apache-2.0.</p>
+      </div>
+      <div class="panel">
+        <div class="panel-bar">
+          <span>Install</span>
+          <button type="button" id="copy">Copy</button>
+        </div>
+        <pre><code>curl -fsSL -o hearth \
+  https://github.com/<wbr>ruckle/hearth/<wbr>releases/download/<wbr>v0.1.0/<wbr>hearth-macos-arm64
+chmod +x hearth
+./hearth serve</code></pre>
+        <p class="aside">Linux x86_64 is <a href="https://github.com/ruckle/hearth/releases/download/v0.1.0/hearth-linux-x86_64">hearth-linux-x86_64</a>. With no config file, Hearth answers on 127.0.0.1:8080 with a built-in mock model.</p>
+      </div>
+    </section>
+
+    <section class="measure">
+      <p class="eyebrow">A warmed local run</p>
+      <p class="figure"><span>9,095 ms</span> direct to Ollama qwen3:8b. <span>9,079 ms</span> through Hearth. Same answer, 18 prompt tokens, 173 completion tokens.</p>
+      <p class="aside">16 December 2026, Apple silicon. Generation time dominates. The gateway did not add a visible delay.</p>
+    </section>
+  </main>
+
+  <footer>
+    <span>hearthgateway.io</span>
+    <span>MIT or Apache-2.0</span>
+    <a href="https://github.com/ruckle/hearth/releases/tag/v0.1.0">v0.1.0</a>
+  </footer>
+  <script>
+    const button = document.getElementById("copy");
+    const command = document.querySelector(".panel code").textContent.trim();
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select the command";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 1600);
+    });
+  </script>
+</body>
+</html>

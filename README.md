@@ -8,6 +8,8 @@ The upstream engine loads the weights and batches generations. Hearth admits req
 
 Logs include the key prefix, model, status, token counts, and latency. Prompt and completion text stays out of the log.
 
+The site is in `site/` and deploys to Cloudflare Pages as `hearthgateway`, for [hearthgateway.io](https://hearthgateway.io). Register that domain, add it to the same Cloudflare account, and set repository secrets `CLOUDFLARE_API_TOKEN` (Pages edit) and `CLOUDFLARE_ACCOUNT_ID`. Pushes to `main` that touch `site/` then publish. Point the domain at `hearthgateway.pages.dev` and attach it as a custom domain on the Pages project.
+
 ## Run
 
 ```bash
